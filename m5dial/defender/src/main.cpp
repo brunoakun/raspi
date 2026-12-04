@@ -2,7 +2,7 @@
 //  M5Dial Vehicle Monitor v5 — Defender (PlatformIO C++)
 //
 //  Vistas principales (0..2, al girar el dial):
-//    0 · Temperatura   — Exterior (DS18B20)
+//    0 · Temperatura   — Exterior (Inkbird IBS-TH2 BLE)
 //    1 · GPS           — Rumbo grande + Altitud + Perfil histórico
 //    2 · Batería       — SOC gráfico + Voltaje + Corriente (BMV-700)
 //  Vista modal (3, al hacer click):
@@ -12,8 +12,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <M5Dial.h>
-#include <OneWire.h>
-#include <DallasTemperature.h>
+#include <NimBLEDevice.h>
 #include <TinyGPSPlus.h>
 #include <VeDirectFrameHandler.h>
 #include "config.h"
@@ -21,30 +20,72 @@
 #define NUM_VISTAS 3
 
 // ══════════════════════════════════════════════════════════════
-//  DS18B20 (solo exterior, lectura no bloqueante)
+//  Inkbird IBS-TH2 (solo exterior, escaneo BLE no bloqueante)
 // ══════════════════════════════════════════════════════════════
-OneWire oneWire(PIN_ONEWIRE);
-DallasTemperature ds(&oneWire);
+portMUX_TYPE bleMux = portMUX_INITIALIZER_UNLOCKED;
+float tempExt        = 0.0f;
+bool  tempExtValido  = false;
+bool  bleTempUpdated = false;
+unsigned long tUltimaTempExt = 0;
 
-DeviceAddress addrExt = DS18B20_ADDR_EXT;
-float tempExt = 0.0f;
-bool dsConversing = false;
-unsigned long tDsConvStart = 0;
+NimBLEScan* pBLEScan = nullptr;
 
-void logOneWireAddresses() {
-  uint8_t count = ds.getDeviceCount();
-  Serial.printf("DS18B20 detectados en bus 1-Wire (pin %d): %u\n", PIN_ONEWIRE, count);
-  DeviceAddress addr;
-  for (uint8_t i = 0; i < count; i++) {
-    if (ds.getAddress(addr, i)) {
-      Serial.printf("  Sensor %u: {0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X}\n",
-                    i, addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7]);
+class InkbirdCallbacks : public NimBLEScanCallbacks {
+  void onResult(const NimBLEAdvertisedDevice* advertisedDevice) override {
+    if (!advertisedDevice->haveManufacturerData()) return;
+
+    std::string mac = advertisedDevice->getAddress().toString();
+    if (strlen(INKBIRD_MAC) > 0) {
+      if (strcasecmp(mac.c_str(), INKBIRD_MAC) != 0) return;
+    } else {
+      if (!advertisedDevice->haveName()) return;
+      std::string name = advertisedDevice->getName();
+      if (name != "tps" && name != "sps") return;
+    }
+
+    std::string mfr = advertisedDevice->getManufacturerData();
+    if (mfr.length() < 8) return;
+
+    int16_t rawTemp = (int16_t)((uint8_t)mfr[0] | ((uint8_t)mfr[1] << 8));
+    float t = rawTemp / 100.0f;
+    if (t < -50.0f || t > 85.0f) return;
+
+    bool primerDato = false;
+    portENTER_CRITICAL(&bleMux);
+    primerDato = !tempExtValido;
+    if (!tempExtValido || fabsf(t - tempExt) >= 0.05f) {
+      tempExt = t;
+      bleTempUpdated = true;
+    }
+    tempExtValido  = true;
+    tUltimaTempExt = millis();
+    portEXIT_CRITICAL(&bleMux);
+
+    if (primerDato) {
+      Serial.printf("Inkbird IBS-TH2 detectado [%s]: %.2f C\n", mac.c_str(), t);
     }
   }
+
+  void onScanEnd(const NimBLEScanResults& scanResults, int reason) override {
+    (void)scanResults;
+    (void)reason;
+    if (pBLEScan) pBLEScan->clearResults();
+  }
+};
+
+void iniciarBleInkbird() {
+  NimBLEDevice::init("");
+  pBLEScan = NimBLEDevice::getScan();
+  pBLEScan->setScanCallbacks(new InkbirdCallbacks(), true);
+  pBLEScan->setActiveScan(true);
+  pBLEScan->setInterval(100);
+  pBLEScan->setWindow(99);
+  pBLEScan->setMaxResults(0);
+  pBLEScan->start(BLE_SCAN_SEC * 1000, false);
 }
 
 // ══════════════════════════════════════════════════════════════
-//  GPS NEO-8M — UART2
+//  GPS/BDS v1.1 (AT6668) — UART2
 // ══════════════════════════════════════════════════════════════
 TinyGPSPlus    gps;
 HardwareSerial gpsSerial(2);
@@ -129,7 +170,7 @@ int  brilloPct      = BRILLO_INICIAL_PCT;
 bool editandoBrillo = false;
 bool needsRedraw    = true;
 bool lastBlinkState = false;
-unsigned long tLecturaDs = 0, tBuzzer = 0;
+unsigned long tBuzzer = 0;
 
 Preferences prefs;
 
@@ -157,7 +198,7 @@ void aplicarBrillo(int pct) {
 
 bool enAlarmaExt() {
 #if ALARMA_HIELO_HABILITADA
-  return tempExt <= ALARMA_HIELO_C;
+  return tempExtValido && tempExt <= ALARMA_HIELO_C;
 #else
   return false;
 #endif
@@ -318,6 +359,27 @@ void drawTemps() {
   D.fillScreen(TFT_BLACK);
   uint16_t colE = rgb(0x38BDF8);
 
+  if (!tempExtValido) {
+    dibujarArco(120, 120, 108, 10, -20, -20, 50, 0x38BDF8);
+    iconExterior(120, 62, 26, D.color565(0x66, 0x66, 0x66), 10.0f);
+
+    D.setTextDatum(MC_DATUM);
+    D.setFont(&fonts::FreeSansBold9pt7b);
+    D.setTextColor(colE);
+    D.drawString("EXTERIOR", 120, 96);
+
+    D.setTextColor(D.color565(0x88, 0x88, 0x88));
+    D.setFont(&fonts::FreeSansBold24pt7b);
+    D.drawString("--.-", 120, 138);
+
+    D.setFont(&fonts::Font2);
+    D.setTextColor(D.color565(0x66, 0x66, 0x66));
+    D.drawString("Buscando IBS-TH2 BLE...", 120, 178);
+
+    dots(0, NUM_VISTAS);
+    return;
+  }
+
   dibujarArco(120, 120, 108, 10, tempExt, -20, 50, 0x38BDF8);
   iconExterior(120, 62, 26, colE, tempExt);
 
@@ -346,7 +408,7 @@ void drawGPS() {
   D.setTextDatum(MC_DATUM);
   D.setFont(&fonts::Font2);
   D.setTextColor(col);
-  D.drawString("GPS NEO-8M", 120, 18);
+  D.drawString("GPS AT6668", 120, 18);
 
   if (!gpsDatos.valido) {
     iconGPS(120, 74, 28, col);
@@ -510,19 +572,13 @@ void setup() {
   cargarConfigPersistente();
   aplicarBrillo(brilloPct);
 
+  iniciarBleInkbird();
+
   D.setColorDepth(16);
   D.createSprite(240, 240);
 
   gpsSerial.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
   bmvSerial.begin(BMV_BAUD, SERIAL_8N1, BMV_RX_PIN, BMV_TX_PIN);
-
-  ds.begin();
-  logOneWireAddresses();
-  ds.setResolution(12);
-  ds.setWaitForConversion(false);
-  ds.requestTemperatures();
-  tDsConvStart = millis();
-  dsConversing = true;
 
   encoderPrev = readEncoderDetents();
 
@@ -587,8 +643,8 @@ void loop() {
     needsRedraw = true;
   }
 
-  // ── Botón OK (dial) o toque pantalla: abrir/confirmar Brillo ──
-  bool clicked = M5Dial.BtnA.wasClicked() || M5Dial.Touch.getDetail().wasClicked();
+  // ── Botón OK (dial): abrir/confirmar Brillo ─────────────────
+  bool clicked = M5Dial.BtnA.wasClicked();
   if (clicked) {
     if (anyAlarma() && !alarmaAck) {
       alarmaAck = true;
@@ -605,21 +661,27 @@ void loop() {
     }
   }
 
-  // ── DS18B20 no bloqueante ───────────────────────────────────
+  // ── Inkbird IBS-TH2 BLE no bloqueante ───────────────────────
   unsigned long now = millis();
-  if (!dsConversing && (now - tLecturaDs >= LECTURA_DS_MS)) {
-    ds.requestTemperatures();
-    tDsConvStart = now;
-    dsConversing = true;
-  } else if (dsConversing && (now - tDsConvStart >= 800)) {
-    float tNew = ds.getTempC(addrExt);
-    dsConversing = false;
-    tLecturaDs = now;
-    if (fabsf(tNew - tempExt) >= 0.05f) {
-      tempExt = tNew;
-      if (vistaActual == 0) needsRedraw = true;
-    }
+  bool bleChanged = false;
+  portENTER_CRITICAL(&bleMux);
+  if (bleTempUpdated) {
+    bleTempUpdated = false;
+    bleChanged = true;
+  }
+  if (tempExtValido && (now - tUltimaTempExt > BLE_TIMEOUT_MS)) {
+    tempExtValido = false;
+    bleChanged = true;
+  }
+  portEXIT_CRITICAL(&bleMux);
+
+  if (bleChanged) {
+    if (vistaActual == 0) needsRedraw = true;
     if (anyAlarma()) alarmaAck = false;
+  }
+
+  if (pBLEScan && !pBLEScan->isScanning()) {
+    pBLEScan->start(BLE_SCAN_SEC * 1000, false);
   }
 
   // ── Buzzer alarma y parpadeo controlado solo si hay alarma ───
