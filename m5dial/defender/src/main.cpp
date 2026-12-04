@@ -5,8 +5,9 @@
 //    0 · Temperatura   — Exterior (Inkbird IBS-TH2 BLE)
 //    1 · GPS           — Rumbo grande + Altitud + Perfil histórico
 //    2 · Batería       — SOC gráfico + Voltaje + Corriente (BMV-700)
-//  Vista modal (3, al hacer click):
+//  Vistas modal (3, al hacer click; 4, al tocar pantalla desde brillo):
 //    3 · Brillo        — Entra en modo 'Set' y al confirmar vuelve atrás
+//    4 · Estado        — Info sistema (batería term., máx/mín, etc.)
 // ═══════════════════════════════════════════════════════════════
 
 #include <Arduino.h>
@@ -24,6 +25,11 @@
 // ══════════════════════════════════════════════════════════════
 portMUX_TYPE bleMux = portMUX_INITIALIZER_UNLOCKED;
 float tempExt        = 0.0f;
+float tempMin        = 0.0f;
+float tempMax        = 0.0f;
+bool  tempMinMaxVal  = false;
+int   batExt         = -1;
+int   rssiExt        = 0;
 bool  tempExtValido  = false;
 bool  bleTempUpdated = false;
 unsigned long tUltimaTempExt = 0;
@@ -50,6 +56,9 @@ class InkbirdCallbacks : public NimBLEScanCallbacks {
     float t = rawTemp / 100.0f;
     if (t < -50.0f || t > 85.0f) return;
 
+    uint8_t bat = (uint8_t)mfr[7];
+    int rssi = advertisedDevice->getRSSI();
+
     bool primerDato = false;
     portENTER_CRITICAL(&bleMux);
     primerDato = !tempExtValido;
@@ -57,6 +66,19 @@ class InkbirdCallbacks : public NimBLEScanCallbacks {
       tempExt = t;
       bleTempUpdated = true;
     }
+    if (!tempMinMaxVal) {
+      tempMin = t;
+      tempMax = t;
+      tempMinMaxVal = true;
+    } else {
+      if (t < tempMin) { tempMin = t; bleTempUpdated = true; }
+      if (t > tempMax) { tempMax = t; bleTempUpdated = true; }
+    }
+    if (bat <= 100 && bat != batExt) {
+      batExt = bat;
+      bleTempUpdated = true;
+    }
+    rssiExt        = rssi;
     tempExtValido  = true;
     tUltimaTempExt = millis();
     portEXIT_CRITICAL(&bleMux);
@@ -91,10 +113,13 @@ TinyGPSPlus    gps;
 HardwareSerial gpsSerial(2);
 
 struct GpsDatos {
-  float altitud   = 0.0f;
-  float rumboGrad = 0.0f;
-  bool  valido    = false;
-  int   satelites = 0;
+  float altitud      = 0.0f;
+  float altMin       = 0.0f;
+  float altMax       = 0.0f;
+  bool  altMinMaxVal = false;
+  float rumboGrad    = 0.0f;
+  bool  valido       = false;
+  int   satelites    = 0;
 };
 GpsDatos gpsDatos;
 
@@ -170,7 +195,7 @@ int  brilloPct      = BRILLO_INICIAL_PCT;
 bool editandoBrillo = false;
 bool needsRedraw    = true;
 bool lastBlinkState = false;
-unsigned long tBuzzer = 0;
+unsigned long tBuzzer = 0, tEstadoRefresh = 0;
 
 Preferences prefs;
 
@@ -242,29 +267,61 @@ void dots(int act, int tot) {
 // ══════════════════════════════════════════════════════════════
 //  Iconos
 // ══════════════════════════════════════════════════════════════
-void iconExterior(int cx, int cy, int sz, uint16_t col, float temp) {
-  if (temp <= 3.0f) {
-    for (int i = 0; i < 6; i++) {
-      float a = i * DEG_TO_RAD * 60;
-      int r = sz * 0.42f;
-      D.drawLine(cx, cy, cx + cos(a) * r, cy + sin(a) * r, col);
-      int mx2 = cx + cos(a) * r * 0.55f, my = cy + sin(a) * r * 0.55f;
-      int px = cos(a + PI / 2) * r * 0.22f, py = sin(a + PI / 2) * r * 0.22f;
-      D.drawLine(mx2 - px, my - py, mx2 + px, my + py, col);
-    }
-    D.fillCircle(cx, cy, sz * 0.10f, col);
-  } else if (temp > 8.0f) {
-    D.fillCircle(cx, cy, sz * 0.22f, col);
-    for (int i = 0; i < 8; i++) {
-      float a = i * DEG_TO_RAD * 45;
-      D.drawLine(cx + cos(a) * sz * 0.30f, cy + sin(a) * sz * 0.30f,
-                 cx + cos(a) * sz * 0.44f, cy + sin(a) * sz * 0.44f, col);
+void iconTermometro(int cx, int cy, int sz, uint16_t outlineCol, uint16_t fillCol) {
+  int stemW = 8;
+  int stemH = sz * 0.72f;
+  int topY  = cy - sz * 0.48f;
+  int bulbY = topY + stemH + 1;
+  int bulbR = 6;
+
+  // Contorno del tubo y bulbo
+  D.fillRoundRect(cx - stemW / 2, topY, stemW, stemH + 3, stemW / 2, outlineCol);
+  D.fillCircle(cx, bulbY, bulbR, outlineCol);
+
+  // Hueco interior oscuro del tubo
+  D.fillRoundRect(cx - 2, topY + 2, 4, stemH - 2, 2, TFT_BLACK);
+
+  // Columna de mercurio y bulbo relleno
+  int mercH = stemH * 0.55f;
+  D.fillRect(cx - 2, bulbY - mercH, 4, mercH, fillCol);
+  D.fillCircle(cx, bulbY, bulbR - 2, fillCol);
+
+  // Marcas de escala a la derecha
+  for (int i = 0; i < 3; i++) {
+    int ty = topY + 4 + i * 5;
+    D.drawLine(cx + stemW / 2 + 2, ty, cx + stemW / 2 + 5, ty, outlineCol);
+  }
+}
+
+void iconCopoNieve(int cx, int cy, int sz, uint16_t col) {
+  float r = sz * 0.48f;
+  for (int i = 0; i < 6; i++) {
+    float a = i * DEG_TO_RAD * 60.0f;
+    int x1 = cx + cosf(a) * r;
+    int y1 = cy + sinf(a) * r;
+    D.drawLine(cx, cy, x1, y1, col);
+
+    // Ramitas en V hacia la punta
+    float bx = cx + cosf(a) * r * 0.55f;
+    float by = cy + sinf(a) * r * 0.55f;
+    float tipLen = r * 0.30f;
+    D.drawLine((int)bx, (int)by, (int)(bx + cosf(a + 0.65f) * tipLen), (int)(by + sinf(a + 0.65f) * tipLen), col);
+    D.drawLine((int)bx, (int)by, (int)(bx + cosf(a - 0.65f) * tipLen), (int)(by + sinf(a - 0.65f) * tipLen), col);
+  }
+  D.fillCircle(cx, cy, 3, col);
+}
+
+void iconExterior(int cx, int cy, int sz, uint16_t col, float temp, bool valido, bool blinkOn) {
+  if (!valido) {
+    iconTermometro(cx, cy, sz, col, col);
+    return;
+  }
+  if (temp <= ALARMA_HIELO_C) {
+    if (blinkOn) {
+      iconCopoNieve(cx, cy, sz, col);
     }
   } else {
-    D.fillCircle(cx - sz * 0.10f, cy - sz * 0.08f, sz * 0.18f, col);
-    D.fillCircle(cx + sz * 0.08f, cy + sz * 0.08f, sz * 0.16f, col);
-    D.fillCircle(cx + sz * 0.22f, cy + sz * 0.04f, sz * 0.12f, col);
-    D.fillCircle(cx - sz * 0.04f, cy + sz * 0.12f, sz * 0.12f, col);
+    iconTermometro(cx, cy, sz, TFT_WHITE, col);
   }
 }
 
@@ -360,42 +417,58 @@ void drawTemps() {
   uint16_t colE = rgb(0x38BDF8);
 
   if (!tempExtValido) {
-    dibujarArco(120, 120, 108, 10, -20, -20, 50, 0x38BDF8);
-    iconExterior(120, 62, 26, D.color565(0x66, 0x66, 0x66), 10.0f);
+    dibujarArco(120, 120, 108, 10, -5, -5, 50, 0x38BDF8);
+    iconExterior(120, 48, 28, D.color565(0x66, 0x66, 0x66), 10.0f, false, true);
 
     D.setTextDatum(MC_DATUM);
     D.setFont(&fonts::FreeSansBold9pt7b);
     D.setTextColor(colE);
-    D.drawString("EXTERIOR", 120, 96);
+    D.drawString("EXTERIOR", 120, 84);
 
     D.setTextColor(D.color565(0x88, 0x88, 0x88));
     D.setFont(&fonts::FreeSansBold24pt7b);
-    D.drawString("--.-", 120, 138);
+    D.setTextSize(1.4f);
+    D.drawString("--.-", 120, 142);
+    D.setTextSize(1.0f);
 
     D.setFont(&fonts::Font2);
     D.setTextColor(D.color565(0x66, 0x66, 0x66));
-    D.drawString("Buscando IBS-TH2 BLE...", 120, 178);
+    D.drawString("Buscando IBS-TH2 BLE...", 120, 188);
 
     dots(0, NUM_VISTAS);
     return;
   }
 
-  dibujarArco(120, 120, 108, 10, tempExt, -20, 50, 0x38BDF8);
-  iconExterior(120, 62, 26, colE, tempExt);
+  dibujarArco(120, 120, 108, 10, tempExt, -5, 50, 0x38BDF8);
+  iconExterior(120, 48, 28, colE, tempExt, true, lastBlinkState);
 
   D.setTextDatum(MC_DATUM);
   D.setFont(&fonts::FreeSansBold9pt7b);
   D.setTextColor(colE);
-  D.drawString("EXTERIOR", 120, 96);
+  D.drawString("EXTERIOR", 120, 84);
 
-  D.setTextColor(TFT_WHITE);
-  D.setFont(&fonts::FreeSansBold24pt7b);
   char bE[10]; snprintf(bE, sizeof(bE), "%.1f", tempExt);
-  D.drawString(bE, 120, 138);
 
   D.setFont(&fonts::FreeSansBold12pt7b);
+  D.setTextSize(1.0f);
+  int cw = D.textWidth("C");
+
+  D.setFont(&fonts::FreeSansBold24pt7b);
+  D.setTextSize(1.4f);
+  int tw = D.textWidth(bE);
+
+  int xTemp = 120 - (cw + 6) / 2;
+  int yTemp = 142;
+
+  D.setTextDatum(MC_DATUM);
+  D.setTextColor(TFT_WHITE);
+  D.drawString(bE, xTemp, yTemp);
+
+  D.setTextSize(1.0f);
+  D.setFont(&fonts::FreeSansBold12pt7b);
+  D.setTextDatum(ML_DATUM);
   D.setTextColor(colE);
-  D.drawString("C", 120, 178);
+  D.drawString("C", xTemp + tw / 2 + 4, yTemp - 18);
 
   dots(0, NUM_VISTAS);
 }
@@ -408,7 +481,7 @@ void drawGPS() {
   D.setTextDatum(MC_DATUM);
   D.setFont(&fonts::Font2);
   D.setTextColor(col);
-  D.drawString("GPS AT6668", 120, 18);
+  D.drawString("GPS", 120, 18);
 
   if (!gpsDatos.valido) {
     iconGPS(120, 74, 28, col);
@@ -428,12 +501,9 @@ void drawGPS() {
 
   D.setTextColor(TFT_WHITE);
   D.setFont(&fonts::FreeSansBold24pt7b);
-  D.drawString(rumboACardinal(gpsDatos.rumboGrad), 120, 68);
-
-  D.setFont(&fonts::FreeSansBold12pt7b);
-  D.setTextColor(col);
-  char bDeg[10]; snprintf(bDeg, sizeof(bDeg), "%.0f deg", gpsDatos.rumboGrad);
-  D.drawString(bDeg, 120, 106);
+  D.setTextSize(1.5f);
+  D.drawString(rumboACardinal(gpsDatos.rumboGrad), 120, 74);
+  D.setTextSize(1.0f);
 
   D.setFont(&fonts::Font2);
   D.setTextColor(D.color565(0x88, 0x88, 0x88));
@@ -531,8 +601,99 @@ void drawBrillo() {
   if (editandoBrillo) {
     D.setFont(&fonts::FreeSansBold12pt7b);
     D.setTextColor(rgb(0x4ADE80));
-    D.drawString("Set", 120, 182);
+    D.drawString("Set", 120, 174);
   }
+  D.setFont(&fonts::Font2);
+  D.setTextColor(D.color565(0x66, 0x66, 0x66));
+  D.drawString("Tocar: Estado", 120, 204);
+}
+
+// ── Vista 4: Estado del sistema (modal desde Brillo) ──────────
+void drawEstado() {
+  D.fillScreen(TFT_BLACK);
+  D.drawCircle(120, 120, 114, D.color565(0x1e, 0x29, 0x3b));
+
+  D.setTextDatum(MC_DATUM);
+  D.setFont(&fonts::FreeSansBold9pt7b);
+  D.setTextColor(rgb(0x38BDF8));
+  D.drawString("ESTADO", 120, 26);
+
+  D.drawLine(50, 42, 190, 42, D.color565(0x22, 0x22, 0x22));
+
+  int   batLocal, rssiLocal;
+  bool  bleOk, tMmOk;
+  float tMinL, tMaxL;
+  portENTER_CRITICAL(&bleMux);
+  batLocal  = batExt;
+  rssiLocal = rssiExt;
+  bleOk     = tempExtValido;
+  tMmOk     = tempMinMaxVal;
+  tMinL     = tempMin;
+  tMaxL     = tempMax;
+  portEXIT_CRITICAL(&bleMux);
+
+  char buf[40];
+  D.setFont(&fonts::Font2);
+
+  // 1. Batería y señal del termómetro BLE
+  D.setTextColor(rgb(0x94A3B8));
+  D.drawString("Termometro IBS-TH2", 120, 56);
+  if (batLocal >= 0) {
+    if (bleOk) {
+      snprintf(buf, sizeof(buf), "Bat: %d%%  (%d dBm)", batLocal, rssiLocal);
+    } else {
+      snprintf(buf, sizeof(buf), "Bat: %d%%  (Sin senal)", batLocal);
+    }
+    D.setTextColor(batLocal <= 20 ? rgb(0xE24B4A) : rgb(0xFAC775));
+  } else {
+    snprintf(buf, sizeof(buf), bleOk ? "Bat: --  (%d dBm)" : "Sin senal BLE", rssiLocal);
+    D.setTextColor(D.color565(0x88, 0x88, 0x88));
+  }
+  D.drawString(buf, 120, 72);
+
+  // 2. Temperatura mínima / máxima
+  D.setTextColor(rgb(0x94A3B8));
+  D.drawString("Temp Min / Max", 120, 94);
+  if (tMmOk) {
+    snprintf(buf, sizeof(buf), "%.1f C  /  %.1f C", tMinL, tMaxL);
+    D.setTextColor(rgb(0x38BDF8));
+  } else {
+    snprintf(buf, sizeof(buf), "--.- C  /  --.- C");
+    D.setTextColor(D.color565(0x88, 0x88, 0x88));
+  }
+  D.drawString(buf, 120, 110);
+
+  // 3. Altitud mínima / máxima
+  D.setTextColor(rgb(0x94A3B8));
+  D.drawString("Altitud Min / Max", 120, 132);
+  if (gpsDatos.altMinMaxVal) {
+    snprintf(buf, sizeof(buf), "%.0f m  /  %.0f m", gpsDatos.altMin, gpsDatos.altMax);
+    D.setTextColor(rgb(0x4ADE80));
+  } else {
+    snprintf(buf, sizeof(buf), "--- m  /  --- m");
+    D.setTextColor(D.color565(0x88, 0x88, 0x88));
+  }
+  D.drawString(buf, 120, 148);
+
+  // 4. GPS & BMV + Uptime
+  if (bmvDatos.valido) {
+    snprintf(buf, sizeof(buf), "Sats:%d  |  BMV:%.1fV", gpsDatos.satelites, bmvDatos.voltaje);
+  } else {
+    snprintf(buf, sizeof(buf), "Sats:%d  |  BMV:--", gpsDatos.satelites);
+  }
+  D.setTextColor(TFT_WHITE);
+  D.drawString(buf, 120, 170);
+
+  unsigned long seg = millis() / 1000UL;
+  unsigned long hrs = seg / 3600UL;
+  unsigned long min = (seg % 3600UL) / 60UL;
+  unsigned long s   = seg % 60UL;
+  snprintf(buf, sizeof(buf), "Activo: %02lu:%02lu:%02lu", hrs, min, s);
+  D.setTextColor(rgb(0x94A3B8));
+  D.drawString(buf, 120, 188);
+
+  D.setTextColor(D.color565(0x66, 0x66, 0x66));
+  D.drawString("Click dial: salir", 120, 210);
 }
 
 void render() {
@@ -541,6 +702,7 @@ void render() {
     case 1: drawGPS();    break;
     case 2: drawBMV();    break;
     case 3: drawBrillo(); break;
+    case 4: drawEstado(); break;
   }
   D.pushSprite(0, 0);
   needsRedraw = false;
@@ -599,11 +761,20 @@ void loop() {
     if (gps.encode(gpsSerial.read())) {
       if (gps.altitude.isValid()) {
         float alt = gps.altitude.meters();
+        if (!gpsDatos.altMinMaxVal) {
+          gpsDatos.altMin = alt;
+          gpsDatos.altMax = alt;
+          gpsDatos.altMinMaxVal = true;
+          if (vistaActual == 4) needsRedraw = true;
+        } else {
+          if (alt < gpsDatos.altMin) { gpsDatos.altMin = alt; if (vistaActual == 4) needsRedraw = true; }
+          if (alt > gpsDatos.altMax) { gpsDatos.altMax = alt; if (vistaActual == 4) needsRedraw = true; }
+        }
         if (!gpsDatos.valido || fabsf(alt - gpsDatos.altitud) >= 0.5f) {
           gpsDatos.altitud = alt;
           gpsDatos.valido  = true;
           altHistPush(alt);
-          if (vistaActual == 1) needsRedraw = true;
+          if (vistaActual == 1 || vistaActual == 4) needsRedraw = true;
         }
       }
       if (gps.course.isValid()) {
@@ -624,7 +795,7 @@ void loop() {
   }
 
   // ── BMV-700 ─────────────────────────────────────────────────
-  if (leerBmv() && vistaActual == 2) {
+  if (leerBmv() && (vistaActual == 2 || vistaActual == 4)) {
     needsRedraw = true;
   }
 
@@ -636,18 +807,30 @@ void loop() {
     int paso = (delta > 0) ? 1 : -1;
     if (vistaActual == 3 && editandoBrillo) {
       aplicarBrillo(brilloPct + paso * BRILLO_PASO_PCT);
-    } else {
+      needsRedraw = true;
+    } else if (vistaActual != 4) {
       vistaActual = (vistaActual + paso + NUM_VISTAS) % NUM_VISTAS;
       guardarIntPersistente("vista", vistaActual);
+      needsRedraw = true;
     }
+  }
+
+  // ── Toque pantalla en Brillo -> abre pantalla Estado ────────
+  if (vistaActual == 3 && M5Dial.Touch.getDetail().wasClicked()) {
+    guardarIntPersistente("brillo", brilloPct);
+    editandoBrillo = false;
+    vistaActual = 4;
     needsRedraw = true;
   }
 
-  // ── Botón OK (dial): abrir/confirmar Brillo ─────────────────
+  // ── Botón OK (dial): abrir/confirmar Brillo o salir de Estado
   bool clicked = M5Dial.BtnA.wasClicked();
   if (clicked) {
     if (anyAlarma() && !alarmaAck) {
       alarmaAck = true;
+    } else if (vistaActual == 4) {
+      vistaActual = vistaAnterior;
+      needsRedraw = true;
     } else if (vistaActual == 3) {
       editandoBrillo = false;
       guardarIntPersistente("brillo", brilloPct);
@@ -676,12 +859,26 @@ void loop() {
   portEXIT_CRITICAL(&bleMux);
 
   if (bleChanged) {
-    if (vistaActual == 0) needsRedraw = true;
+    if (vistaActual == 0 || vistaActual == 4) needsRedraw = true;
     if (anyAlarma()) alarmaAck = false;
+  }
+
+  if (vistaActual == 4 && (now - tEstadoRefresh >= 1000)) {
+    tEstadoRefresh = now;
+    needsRedraw = true;
   }
 
   if (pBLEScan && !pBLEScan->isScanning()) {
     pBLEScan->start(BLE_SCAN_SEC * 1000, false);
+  }
+
+  // ── Parpadeo visual riesgo de hielo (vista Temperatura) ─────
+  bool blink = (now / 500) % 2 == 0;
+  if (vistaActual == 0 && tempExtValido && tempExt <= ALARMA_HIELO_C) {
+    if (blink != lastBlinkState) {
+      lastBlinkState = blink;
+      needsRedraw = true;
+    }
   }
 
   // ── Buzzer alarma y parpadeo controlado solo si hay alarma ───
@@ -693,7 +890,6 @@ void loop() {
         needsRedraw = true;
       }
     }
-    bool blink = (now / 500) % 2 == 0;
     if (blink != lastBlinkState && vistaActual == 2) {
       lastBlinkState = blink;
       needsRedraw = true;
