@@ -9,10 +9,10 @@
 #define GPS_BAUD  115200    // M5Stack Unit GPS/BDS v1.1 (AT6668) usa 115200 bps por defecto
 #define BMV_BAUD   19200
 
-// ── Termometro BLE Inkbird IBS-TH2 ─────────────────────────────
-// Deja INKBIRD_MAC vacio ("") para auto-detectar cualquier IBS-TH2 ("tps"/"sps"),
-// o especifica su direccion MAC, ej: "49:22:05:17:40:84".
+// ── Termometros BLE Inkbird IBS-TH2 ────────────────────────────
+// Exterior (MAC fija) y Nevera (deja INKBIRD_NEV_MAC vacio "" para auto-detectar el 2o sensor).
 #define INKBIRD_MAC        "49:26:08:18:07:BC"
+#define INKBIRD_NEV_MAC    ""
 #define BLE_SCAN_SEC        5
 #define BLE_TIMEOUT_MS  60000UL
 
@@ -27,6 +27,11 @@
 #define BRILLO_MAX_PCT         100
 #define BRILLO_PASO_PCT         10
 
-// ── Tiempos ────────────────────────────────────────────────────
-#define REDIBUJADO_MS    200
-#define ALT_HIST_MAX      60
+// ── Tiempos y filtros GPS ──────────────────────────────────────
+#define REDIBUJADO_MS         200
+#define ALT_HIST_MAX           60
+#define GPS_MIN_SATS            5       // satelites mínimos para actualizar altitud
+#define GPS_MAX_HDOP         3.5f       // HDOP máximo aceptable
+#define GPS_MIN_SPEED_KMH    3.0f       // velocidad mínima para registrar perfil de altura
+#define ALT_HIST_INTERVAL_MS 10000UL    // intervalo entre puntos del perfil en movimiento (ms)
+#define ALT_HIST_MIN_DELTA_M 3.0f       // cambio mínimo de altura (m) para forzar punto nuevo
