@@ -433,6 +433,17 @@ void iconBrillo(int cx, int cy, int sz, uint16_t col) {
 // ══════════════════════════════════════════════════════════════
 //  Perfil de altitud
 // ══════════════════════════════════════════════════════════════
+void formatAltitud(char* buf, size_t len, float alt) {
+  long m = lroundf(alt);
+  bool neg = m < 0;
+  unsigned long absM = neg ? (unsigned long)(-m) : (unsigned long)m;
+  if (absM >= 1000UL) {
+    snprintf(buf, len, "%s%lu.%03lu m", neg ? "-" : "", absM / 1000UL, absM % 1000UL);
+  } else {
+    snprintf(buf, len, "%ld m", m);
+  }
+}
+
 void dibujarPerfilAlt(int x, int y, int w, int h, uint16_t col) {
   D.fillRect(x, y, w, h, D.color565(0x08, 0x08, 0x08));
   D.drawRect(x, y, w, h, D.color565(0x1a, 0x1a, 0x1a));
@@ -480,7 +491,7 @@ void dibujarPerfilAlt(int x, int y, int w, int h, uint16_t col) {
   D.setTextColor(col);
   D.setFont(&fonts::Font2);
   D.setTextDatum(MR_DATUM);
-  char buf[12]; snprintf(buf, sizeof(buf), "%.0f m", altHistGet(n - 1));
+  char buf[16]; formatAltitud(buf, sizeof(buf), altHistGet(n - 1));
   D.drawString(buf, x + w - 4, y + 10);
 
   D.setTextColor(D.color565(0x77, 0x77, 0x77));
@@ -638,7 +649,7 @@ void drawGPS() {
 
   D.setFont(&fonts::FreeSansBold12pt7b);
   D.setTextColor(col);
-  char bAlt[12]; snprintf(bAlt, sizeof(bAlt), "%.0f m", gpsDatos.altitud);
+  char bAlt[16]; formatAltitud(bAlt, sizeof(bAlt), gpsDatos.altitud);
   D.drawString(bAlt, 120, 158);
 
   dibujarPerfilAlt(24, 174, 192, 42, col);
@@ -782,7 +793,10 @@ void drawEstado() {
   D.setTextColor(rgb(0x94A3B8));
   D.drawString("Altitud Min / Max", 120, 132);
   if (gpsDatos.altMinMaxVal) {
-    snprintf(buf, sizeof(buf), "%.0f m  /  %.0f m", gpsDatos.altMin, gpsDatos.altMax);
+    char bMin[16], bMax[16];
+    formatAltitud(bMin, sizeof(bMin), gpsDatos.altMin);
+    formatAltitud(bMax, sizeof(bMax), gpsDatos.altMax);
+    snprintf(buf, sizeof(buf), "%s  /  %s", bMin, bMax);
     D.setTextColor(rgb(0x4ADE80));
   } else {
     snprintf(buf, sizeof(buf), "--- m  /  --- m");
@@ -877,7 +891,8 @@ void loop() {
     if (gps.encode(gpsSerial.read())) {
       bool buenaSenal = (!gps.satellites.isValid() || gps.satellites.value() >= GPS_MIN_SATS) &&
                         (!gps.hdop.isValid() || gps.hdop.hdop() <= GPS_MAX_HDOP);
-      bool enMovimiento = gps.speed.isValid() && gps.speed.kmph() >= GPS_MIN_SPEED_KMH;
+      float speedKmh = gps.speed.isValid() ? gps.speed.kmph() : 0.0f;
+      bool enMovimiento = gps.speed.isValid() && speedKmh >= GPS_MIN_SPEED_KMH;
 
       if (gps.altitude.isUpdated() && gps.altitude.isValid()) {
         float alt = gps.altitude.meters();
@@ -918,9 +933,8 @@ void loop() {
           if (vistaActual == 1 && !mostrandoVelOdo) needsRedraw = true;
         }
       }
-      if (gps.speed.isUpdated() && gps.speed.isValid()) {
-        float v = gps.speed.kmph();
-        if (v < GPS_MIN_SPEED_KMH) v = 0.0f;
+      if (gps.speed.isValid()) {
+        float v = (speedKmh < GPS_MIN_SPEED_KMH) ? 0.0f : speedKmh;
         if (fabsf(v - gpsDatos.velocidadKmh) >= 0.5f) {
           gpsDatos.velocidadKmh = v;
           if (vistaActual == 1 && mostrandoVelOdo) needsRedraw = true;
