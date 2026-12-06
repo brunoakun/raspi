@@ -135,20 +135,25 @@ void iniciarBleInkbird() {
 // ══════════════════════════════════════════════════════════════
 TinyGPSPlus    gps;
 HardwareSerial gpsSerial(2);
+TinyGPSCustom  gsvGp(gps, "GPGSV", 3);
+TinyGPSCustom  gsvBd(gps, "BDGSV", 3);
+TinyGPSCustom  gsvGb(gps, "GBGSV", 3);
+TinyGPSCustom  gsvGl(gps, "GLGSV", 3);
 
 struct GpsDatos {
-  float  altitud      = 0.0f;
-  float  altMin       = 0.0f;
-  float  altMax       = 0.0f;
-  bool   altMinMaxVal = false;
-  float  rumboGrad    = 0.0f;
-  float  velocidadKmh = 0.0f;
-  float  odometroKm   = 0.0f;
-  double prevLat      = 0.0;
-  double prevLon      = 0.0;
-  bool   prevPosVal   = false;
-  bool   valido       = false;
-  int    satelites    = 0;
+  float  altitud        = 0.0f;
+  float  altMin         = 0.0f;
+  float  altMax         = 0.0f;
+  bool   altMinMaxVal   = false;
+  float  rumboGrad      = 0.0f;
+  float  velocidadKmh   = 0.0f;
+  float  odometroKm     = 0.0f;
+  double prevLat        = 0.0;
+  double prevLon        = 0.0;
+  bool   prevPosVal     = false;
+  bool   valido         = false;
+  int    satelites      = 0;
+  int    satelitesVista = 0;
 };
 GpsDatos gpsDatos;
 
@@ -254,8 +259,9 @@ void logTelemetriaSerial() {
                   gpsDatos.satelites, gpsDatos.altitud,
                   rumboACardinal(gpsDatos.rumboGrad), gpsDatos.rumboGrad);
   } else {
-    Serial.printf(" | GPS: Sin fix Sats:%d RX:%lu",
-                  gpsDatos.satelites, (unsigned long)gps.charsProcessed());
+    Serial.printf(" | GPS: Sin fix Sats:%d (vista:%d) RX:%lu",
+                  gpsDatos.satelites, gpsDatos.satelitesVista,
+                  (unsigned long)gps.charsProcessed());
   }
 
   if (bmvDatos.valido) {
@@ -573,11 +579,11 @@ void drawGPS() {
   D.drawString("GPS", 120, 18);
 
   if (!gpsDatos.valido) {
-    iconGPS(120, 74, 28, col);
-    dibujarArco(120, 120, 108, 7, gpsDatos.satelites, 0, 12, 0x4ADE80);
+    iconGPS(120, 48, 28, col);
+    dibujarArco(120, 120, 108, 7, gpsDatos.satelitesVista, 0, 20, 0x4ADE80);
     D.setTextColor(TFT_WHITE);
     D.setFont(&fonts::FreeSansBold24pt7b);
-    char bS[4]; snprintf(bS, sizeof(bS), "%d", gpsDatos.satelites);
+    char bS[4]; snprintf(bS, sizeof(bS), "%d", gpsDatos.satelitesVista);
     D.drawString(bS, 120, 120);
     D.setFont(&fonts::FreeSans9pt7b);
     D.setTextColor(col);
@@ -589,6 +595,8 @@ void drawGPS() {
   }
 
   if (mostrandoVelOdo) {
+    dibujarArco(120, 120, 108, 10, gpsDatos.velocidadKmh, 0, 120, 0x4ADE80);
+
     D.setTextColor(TFT_WHITE);
     D.setFont(&fonts::FreeSansBold24pt7b);
     D.setTextSize(1.5f);
@@ -600,7 +608,7 @@ void drawGPS() {
     D.setTextColor(D.color565(0x88, 0x88, 0x88));
     D.drawString("km/h", 120, 128);
 
-    D.drawLine(14, 142, 226, 142, D.color565(0x1a, 0x1a, 0x1a));
+    D.drawLine(36, 142, 204, 142, D.color565(0x1a, 0x1a, 0x1a));
 
     D.setFont(&fonts::FreeSansBold12pt7b);
     D.setTextColor(col);
@@ -945,6 +953,16 @@ void loop() {
         if (sats != gpsDatos.satelites) {
           gpsDatos.satelites = sats;
           if (vistaActual == 1 || vistaActual == 4) needsRedraw = true;
+        }
+      }
+      if (gsvGp.isUpdated() || gsvBd.isUpdated() || gsvGb.isUpdated() || gsvGl.isUpdated()) {
+        int sv = (gsvGp.isValid() ? atoi(gsvGp.value()) : 0) +
+                 (gsvBd.isValid() ? atoi(gsvBd.value()) : 0) +
+                 (gsvGb.isValid() ? atoi(gsvGb.value()) : 0) +
+                 (gsvGl.isValid() ? atoi(gsvGl.value()) : 0);
+        if (sv != gpsDatos.satelitesVista) {
+          gpsDatos.satelitesVista = sv;
+          if (vistaActual == 1 && !gpsDatos.valido) needsRedraw = true;
         }
       }
     }
