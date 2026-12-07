@@ -320,9 +320,9 @@ uint16_t rgb(uint32_t c) {
 void dibujarArco(int cx, int cy, int r, int g,
                  float val, float mn, float mx, uint32_t color) {
   float pct = constrain((val - mn) / (mx - mn), 0.0f, 1.0f);
-  D.drawArc(cx, cy, r, r - g, 140, 400, D.color565(0x1c, 0x1c, 0x1c));
+  D.fillArc(cx, cy, r, r - g, 140, 400, D.color565(0x1c, 0x1c, 0x1c));
   int ae = 140 + (int)(pct * 260.0f);
-  if (ae > 141) D.drawArc(cx, cy, r, r - g, 140, ae, rgb(color));
+  if (ae > 141) D.fillArc(cx, cy, r, r - g, 140, ae, rgb(color));
 }
 
 uint32_t socColor(float soc) {
