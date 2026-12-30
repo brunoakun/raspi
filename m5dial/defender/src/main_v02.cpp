@@ -232,7 +232,12 @@ bool mostrandoNevera = false;
 bool mostrandoVelOdo = false;
 bool needsRedraw     = true;
 bool lastBlinkState  = false;
+bool odoHoldActivo   = false;
+bool odoResetHecho   = false;
+bool lastOdoBlink    = true;
+float odoUltimoGuardadoKm = 0.0f;
 unsigned long tBuzzer = 0, tEstadoRefresh = 0, tSerialLog = 0, tLastAltHist = 0, tLastBleStart = 0;
+unsigned long tOdoHoldInicio = 0, tUltimoSaveOdo = 0;
 
 void logTelemetriaSerial() {
   InkbirdSensor extL, nevL;
@@ -280,6 +285,10 @@ void cargarConfigPersistente() {
   brilloPct = constrain(prefs.getInt("brillo", BRILLO_INICIAL_PCT), BRILLO_MIN_PCT, BRILLO_MAX_PCT);
   int v = prefs.getInt("vista", 0);
   vistaActual = (v >= 0 && v < NUM_VISTAS) ? v : 0;
+  float odo = prefs.getFloat("odo_km", 0.0f);
+  if (isnan(odo) || odo < 0.0f) odo = 0.0f;
+  gpsDatos.odometroKm = odo;
+  odoUltimoGuardadoKm = odo;
   prefs.end();
 }
 
@@ -287,6 +296,15 @@ void guardarIntPersistente(const char* key, int val) {
   prefs.begin("m5dial", false);
   if (prefs.getInt(key, -9999) != val) {
     prefs.putInt(key, val);
+  }
+  prefs.end();
+}
+
+void guardarFloatPersistente(const char* key, float val) {
+  prefs.begin("m5dial", false);
+  float prev = prefs.getFloat(key, -1.0f);
+  if (isnan(prev) || fabsf(prev - val) >= 0.01f) {
+    prefs.putFloat(key, val);
   }
   prefs.end();
 }
@@ -621,10 +639,17 @@ void drawGPS() {
 
     D.drawLine(36, 142, 204, 142, D.color565(0x1a, 0x1a, 0x1a));
 
-    D.setFont(&fonts::FreeSansBold12pt7b);
-    D.setTextColor(col);
-    char bOdo[16]; snprintf(bOdo, sizeof(bOdo), "%.1f km", gpsDatos.odometroKm);
-    D.drawString(bOdo, 120, 166);
+    if (!odoHoldActivo || odoResetHecho || lastOdoBlink) {
+      D.setFont(&fonts::FreeSansBold12pt7b);
+      D.setTextColor(col);
+      char bOdo[16];
+      if (gpsDatos.odometroKm < 0.05f) {
+        snprintf(bOdo, sizeof(bOdo), "0 km");
+      } else {
+        snprintf(bOdo, sizeof(bOdo), "%.1f km", gpsDatos.odometroKm);
+      }
+      D.drawString(bOdo, 120, 166);
+    }
 
     D.setFont(&fonts::Font2);
     D.setTextColor(D.color565(0x66, 0x66, 0x66));
@@ -1004,22 +1029,65 @@ void loop() {
   }
 
   // ── Toque pantalla en Temperatura, GPS, Brillo o Estado ─────
-  if (M5Dial.Touch.getDetail().wasClicked()) {
-    if (vistaActual == 0) {
-      mostrandoNevera = !mostrandoNevera;
+  auto touch = M5Dial.Touch.getDetail();
+  if (vistaActual == 1 && mostrandoVelOdo) {
+    if (touch.wasPressed()) {
+      odoHoldActivo = true;
+      odoResetHecho = false;
+      tOdoHoldInicio = millis();
+      lastOdoBlink = false;
       needsRedraw = true;
-    } else if (vistaActual == 1) {
-      mostrandoVelOdo = !mostrandoVelOdo;
+    } else if (odoHoldActivo && touch.isPressed()) {
+      unsigned long elapsed = millis() - tOdoHoldInicio;
+      if (!odoResetHecho && elapsed >= 3000UL) {
+        gpsDatos.odometroKm = 0.0f;
+        odoUltimoGuardadoKm = 0.0f;
+        guardarFloatPersistente("odo_km", 0.0f);
+        tUltimoSaveOdo = millis();
+        odoResetHecho = true;
+        lastOdoBlink = true;
+        M5Dial.Speaker.tone(1800, 120);
+        needsRedraw = true;
+      } else if (!odoResetHecho) {
+        bool blinkOdo = (elapsed / 250UL) % 2 == 0;
+        if (blinkOdo != lastOdoBlink) {
+          lastOdoBlink = blinkOdo;
+          needsRedraw = true;
+        }
+      }
+    } else if (odoHoldActivo && !touch.isPressed()) {
+      unsigned long elapsed = millis() - tOdoHoldInicio;
+      if (!odoResetHecho && elapsed < 500UL) {
+        mostrandoVelOdo = !mostrandoVelOdo;
+      }
+      odoHoldActivo = false;
+      odoResetHecho = false;
+      lastOdoBlink = true;
       needsRedraw = true;
-    } else if (vistaActual == 3) {
-      guardarIntPersistente("brillo", brilloPct);
-      editandoBrillo = false;
-      vistaActual = 4;
-      needsRedraw = true;
-    } else if (vistaActual == 4) {
-      vistaActual = 3;
-      editandoBrillo = true;
-      needsRedraw = true;
+    }
+  } else {
+    if (odoHoldActivo) {
+      odoHoldActivo = false;
+      odoResetHecho = false;
+      lastOdoBlink = true;
+    }
+    if (touch.wasClicked()) {
+      if (vistaActual == 0) {
+        mostrandoNevera = !mostrandoNevera;
+        needsRedraw = true;
+      } else if (vistaActual == 1) {
+        mostrandoVelOdo = !mostrandoVelOdo;
+        needsRedraw = true;
+      } else if (vistaActual == 3) {
+        guardarIntPersistente("brillo", brilloPct);
+        editandoBrillo = false;
+        vistaActual = 4;
+        needsRedraw = true;
+      } else if (vistaActual == 4) {
+        vistaActual = 3;
+        editandoBrillo = true;
+        needsRedraw = true;
+      }
     }
   }
 
@@ -1100,6 +1168,14 @@ void loop() {
   if (now - tSerialLog >= 5000) {
     tSerialLog = now;
     logTelemetriaSerial();
+  }
+
+  // ── Guardado periódico del odómetro sin desgastar flash ─────
+  float diffOdo = fabsf(gpsDatos.odometroKm - odoUltimoGuardadoKm);
+  if (diffOdo >= 0.5f || (diffOdo >= 0.05f && (now - tUltimoSaveOdo >= 30000UL))) {
+    guardarFloatPersistente("odo_km", gpsDatos.odometroKm);
+    odoUltimoGuardadoKm = gpsDatos.odometroKm;
+    tUltimoSaveOdo = now;
   }
 
   if (pBLEScan && !pBLEScan->isScanning() && (now - tLastBleStart >= 1000)) {
