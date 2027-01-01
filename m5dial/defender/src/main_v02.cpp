@@ -866,9 +866,13 @@ void render() {
 //  Buzzer
 // ══════════════════════════════════════════════════════════════
 void alarmaBeep() {
-  if (millis() - tBuzzer > 1200) {
-    M5Dial.Speaker.tone(2200, 180);
-    tBuzzer = millis();
+  static bool tonoAlto = true;
+  unsigned long now = millis();
+  if (now - tBuzzer >= 320) {
+    M5Dial.Speaker.setVolume(255);
+    M5Dial.Speaker.tone(tonoAlto ? 4000 : 3200, 240);
+    tonoAlto = !tonoAlto;
+    tBuzzer = now;
   }
 }
 
